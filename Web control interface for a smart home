@@ -1,0 +1,608 @@
+#include "WiFi.h"
+#include "ESPAsyncWebServer.h"
+#include <AsyncTCP.h>
+#include <DHT.h>
+#include "esp_camera.h"
+#include "soc/soc.h" //disable brownout problems
+#include "soc/rtc_cntl_reg.h"  //disable brownout problems
+
+#define PWDN_GPIO_NUM     32
+#define RESET_GPIO_NUM    -1
+#define XCLK_GPIO_NUM      0
+#define SIOD_GPIO_NUM     26
+#define SIOC_GPIO_NUM     27
+#define Y9_GPIO_NUM       35
+#define Y8_GPIO_NUM       34
+#define Y7_GPIO_NUM       39
+#define Y6_GPIO_NUM       36
+#define Y5_GPIO_NUM       21
+#define Y4_GPIO_NUM       19
+#define Y3_GPIO_NUM       18
+#define Y2_GPIO_NUM        5
+#define VSYNC_GPIO_NUM    25
+#define HREF_GPIO_NUM     23
+#define PCLK_GPIO_NUM     22
+
+// Replace with your network credentials
+const char* ssid = "";
+const char* password = "";
+
+
+
+#define DHTPIN 2    // Digital pin connected to the DHT sensor
+int smokeA0 = 4;
+
+
+// Uncomment the type of sensor in use:
+#define DHTTYPE    DHT11     // DHT 11
+//#define DHTTYPE    DHT22     // DHT 22 (AM2302)
+//#define DHTTYPE    DHT21     // DHT 21 (AM2301)
+
+DHT dht(DHTPIN, DHTTYPE);
+
+const char* PARAM_INPUT_1 = "switchoutput";
+const char* PARAM_INPUT_2 = "switchstate";
+const char* PARAM_INPUT_3 = "state";
+
+
+
+// Create AsyncWebServer object on port 80
+AsyncWebServer server(80);
+
+bool initCamera(){
+   
+  camera_config_t config;
+   
+  config.ledc_channel = LEDC_CHANNEL_0;
+  config.ledc_timer = LEDC_TIMER_0;
+  config.pin_d0 = Y2_GPIO_NUM;
+  config.pin_d1 = Y3_GPIO_NUM;
+  config.pin_d2 = Y4_GPIO_NUM;
+  config.pin_d3 = Y5_GPIO_NUM;
+  config.pin_d4 = Y6_GPIO_NUM;
+  config.pin_d5 = Y7_GPIO_NUM;
+  config.pin_d6 = Y8_GPIO_NUM;
+  config.pin_d7 = Y9_GPIO_NUM;
+  config.pin_xclk = XCLK_GPIO_NUM;
+  config.pin_pclk = PCLK_GPIO_NUM;
+  config.pin_vsync = VSYNC_GPIO_NUM;
+  config.pin_href = HREF_GPIO_NUM;
+  config.pin_sscb_sda = SIOD_GPIO_NUM;
+  config.pin_sscb_scl = SIOC_GPIO_NUM;
+  config.pin_pwdn = PWDN_GPIO_NUM;
+  config.pin_reset = RESET_GPIO_NUM;
+  config.xclk_freq_hz = 20000000;
+  config.pixel_format = PIXFORMAT_JPEG; 
+  config.frame_size = FRAMESIZE_SVGA;
+  config.jpeg_quality = 10;
+  config.fb_count = 1;
+    
+  esp_err_t result = esp_camera_init(&config);
+   
+  if (result != ESP_OK) {
+    return false;
+  }
+ 
+  return true;
+}
+
+String readDHTTemperature() {
+  // Sensor readings may also be up to 2 seconds 'old' (its a very slow sensor)
+  // Read temperature as Celsius (the default)
+  float t = dht.readTemperature();
+  // Read temperature as Fahrenheit (isFahrenheit = true)
+  //float t = dht.readTemperature(true);
+  // Check if any reads failed and exit early (to try again).
+  if (isnan(t)) {    
+    Serial.println("Failed to read from DHT sensor!");
+    return "--";
+  }
+  else {
+    Serial.println(t);
+    return String(t);
+  }
+}
+
+String readDHTHumidity() {
+  // Sensor readings may also be up to 2 seconds 'old' (its a very slow sensor)
+  float h = dht.readHumidity();
+  if (isnan(h)) {
+    Serial.println("Failed to read from DHT sensor!");
+    return "--";
+  }
+  else {
+    Serial.println(h);
+    return String(h);
+  }
+}
+String GasValue() {
+  int digitalSensor = digitalRead(smokeA0); // Change to digitalRead
+
+  Serial.print("Pin A0: ");
+  if (digitalSensor == HIGH) {
+    Serial.println("There is a gas leak");
+    return "There is a gas leak";
+  } else {
+    Serial.println("There is no gas leakage");
+    return "There is no gas leakage";
+  }
+}
+const char index_html[] PROGMEM = R"rawliteral(
+<!DOCTYPE HTML>
+<html lang="en">
+<head>
+    <h2>ESP32 Web Server</h2>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+         h2 {
+            color: coral;
+            text-shadow: -1px 0 black, 0 1px black, 1px 0 black, 0 -1px black;
+        }
+        body {
+            background-image: url("https://static.vecteezy.com/system/resources/previews/005/182/612/non_2x/green-abstract-geometric-shape-background-free-vector.jpg");
+        }
+        html {
+            font-family: Arial;
+            display: inline-block;
+            text-align: center;
+        }
+        h2 {
+            font-size: 3.0rem;
+        }
+        p {
+            font-size: 3.0rem;
+        }
+        body {
+            max-width: 600px;
+            margin: 0px auto;
+            padding-bottom: 25px;
+        }
+        .switch {
+            position: relative;
+            display: inline-block;
+            width: 120px;
+            height: 68px;
+        }
+        .switch input {
+            display: none;
+        }
+        .slider {
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: #ccc;
+            border-radius: 6px;
+        }
+        .slider:before {
+            position: absolute;
+            content: "";
+            height: 52px;
+            width: 52px;
+            left: 8px;
+            bottom: 8px;
+            background-color: #fff;
+            -webkit-transition: .4s;
+            transition: .4s;
+            border-radius: 3px;
+        }
+        input:checked + .slider {
+            background-color: #b30000;
+        }
+        input:checked + .slider:before {
+            -webkit-transform: translateX(52px);
+            -ms-transform: translateX(52px);
+            transform: translateX(52px);
+        }
+        img {
+            width: 70%;
+        }
+        .icon {
+            font-size: 24px;
+            vertical-align: middle;
+            margin-right: 5px;
+        }
+        /* Other CSS for labels and units */
+        .dht-labels,
+        .MQ2-labels,
+        .units {
+            margin-left: 5px;
+        }
+        .button {
+            border: none;
+            color: white;
+            padding: 15px 32px;
+            text-align: center;
+            text-decoration: none;
+            display: inline-block;
+            font-size: 16px;
+            margin: 40px 2px;
+            cursor: pointer;
+        }
+        .button1 {
+            background-color: #0317fc; /* Blue */
+        }
+        .button2 {
+            background-color: #fc0313; /* Red */
+        }
+        .right-switch {
+            display: flex;
+            justify-content: flex-end;
+            align-items: center;
+        }
+
+        .right-switch .switch {
+            margin-left: 40px;
+            margin-bottom: 70px; 
+        }
+             .right-switch > div:nth-child(1) {
+    margin-bottom: 90px; /* Add space between alarm switch block and the rest */
+}
+         .right-switch > div:first-child {
+    margin-right: 270px; /* Adjust margin to move the alarm switch and buttons */
+}
+    </style>
+</head>
+<body>
+<h1> ESP32 Camera </h1>
+  <img id="cameraImage" src="" alt="Camera Image">
+
+<h1> Sensors Values </h1>
+    <p>
+        <span class="icon">🌡️</span> 
+        <span class="dht-labels">Temperature :</span>
+        <span id="temperature">%TEMPERATURE%</span>
+        <sup class="units">&deg;C</sup>
+    </p>
+    <p>
+        <span class="icon">💧</span> 
+        <span class="dht-labels">Humidity :</span>
+        <span id="humidity">%HUMIDITY%</span>
+        <sup class="units">&percnt;</sup>
+    </p>
+    <p>
+        <span class="icon">🔥</span> 
+        <span class="MQ2-labels">Gas :</span>
+        <span id="gas">%GAS%</span>
+    </p>
+    
+
+    <h1>Relays Status</h1>
+    <div class="right-switch">
+        <div>
+            <h4>Output - Alarm - State <span id="outputState">%BUTTONPLACEHOLDER%</span></h4>
+            <label class="switch">
+                <input type="checkbox" onchange="toggleCheckbox(this)" id="output" %OUTPUTSTATE%">
+                <span class="slider"></span>
+            </label>
+            <div>
+               <h4><p id="stateMessage" style="font-size: 1.2rem;"></p></h4>
+
+<button class="button button1" onclick="sendRequest('/on', 'Air conditioner-state ON')">ON</button>
+<button class="button button2" onclick="sendRequest('/off', 'Air conditioner-state OFF')">OFF</button>
+
+            </div>
+        </div>
+
+        <div>
+            <div style="display: flex; flex-direction: column;">
+               <h4>Output - Chamber 1 - State <span id="chamber1State">%CHAMBER1_STATE%</span></h4>
+    <label class="switch">
+        <input type="checkbox" onchange="toggleCheckbox(this)" id="15" %OUTPUT_STATE_15%>
+        <span class="slider"></span>
+                </label>
+            </div>
+
+            <div style="display: flex; flex-direction: column;">
+               <h4>Output - Chamber 2 - State <span id="chamber2State">%CHAMBER2_STATE%</span></h4>
+    <label class="switch">
+        <input type="checkbox" onchange="toggleCheckbox(this)" id="12" %OUTPUT_STATE_12%>
+        <span class="slider"></span>
+                </label>
+            </div>
+        </div>
+    </div>
+</body>
+<script>
+const cameraImage = document.getElementById("cameraImage");
+const imageUrl = "/picture"; // URL to your ESP32 camera server
+
+setInterval(function() {
+  cameraImage.src = `${imageUrl}?_t=${Date.now()}`;
+}, 5000);
+
+setInterval(function () {
+    fetch("/temperature")
+      .then(response => response.text())
+      .then(data => {
+        document.getElementById("temperature").textContent = data;
+      });
+  }, 10000);
+
+  setInterval(function () {
+    fetch("/humidity")
+      .then(response => response.text())
+      .then(data => {
+        document.getElementById("humidity").textContent = data;
+      });
+  }, 10000);
+
+  setInterval(function () {
+    fetch("/gas")
+      .then(response => response.text())
+      .then(data => {
+        document.getElementById("gas").textContent = data;
+      });
+  }, 10000);
+
+function toggleCheckbox(element) {
+  var xhr = new XMLHttpRequest();
+  if (element.id === "output") {
+    if (element.checked) {
+      xhr.open("GET", "/update?state=1", true);
+    } else {
+      xhr.open("GET", "/update?state=0", true);
+    }
+  } else {
+    if (element.checked) {
+      xhr.open("GET", "/update?switchoutput=" + element.id + "&switchstate=1", true);
+    } else {
+      xhr.open("GET", "/update?switchoutput=" + element.id + "&switchstate=0", true);
+    }
+  }
+  xhr.send();
+}
+
+setInterval(function () {
+  var xhttp = new XMLHttpRequest();
+  xhttp.onreadystatechange = function() {
+    if (this.readyState == 4 && this.status == 200) {
+      var inputChecked;
+      var outputStateM;
+      if (this.responseText == 1) { 
+        inputChecked = true;
+        outputStateM = "On";
+      } else { 
+        inputChecked = false;
+        outputStateM = "Off";
+      }
+      document.getElementById("output").checked = inputChecked;
+      document.getElementById("outputState").innerHTML = outputStateM;
+    }
+  };
+  xhttp.open("GET", "/state", true);
+  xhttp.send();
+}, 1000);
+
+setInterval(function () {
+    fetch("/chamber1state")
+        .then(response => response.text())
+        .then(data => {
+            document.getElementById("chamber1State").innerText = data === '1' ? "ON" : "OFF";
+        });
+    fetch("/chamber2state")
+        .then(response => response.text())
+        .then(data => {
+            document.getElementById("chamber2State").innerText = data === '1' ? "ON" : "OFF";
+        });
+}, 1000);
+
+ function sendRequest(url, message) {
+  var xhr = new XMLHttpRequest();
+  xhr.onreadystatechange = function() {
+    if (this.readyState === 4 && this.status === 200) {
+      document.getElementById("stateMessage").innerText = message;
+    }
+  };
+  xhr.open("GET", url, true);
+  xhr.send();
+}
+
+
+
+
+
+
+
+</script>
+</html>
+)rawliteral";
+
+String outputState(){
+  if(digitalRead(13)){
+    return "checked";
+  }
+  else {
+    return "";
+  }
+  return "";
+}
+String switchoutputState(int switchoutput) {
+  if (digitalRead(switchoutput)) {
+    return "checked";
+  } else {
+    return "";
+  }
+}
+
+int ledState = LOW;          // the current state of the output pin
+int buttonState;             // the current reading from the input pin
+int lastButtonState = LOW;   // the previous reading from the input pin
+
+unsigned long lastDebounceTime = 0;  // the last time the output pin was toggled
+unsigned long debounceDelay = 50;    // the debounce time; increase if the output flickers
+
+bool isBlinking = false;
+
+void blinkLED() {
+  if (isBlinking) {
+    float t = dht.readTemperature();
+    if (t>20) {
+    digitalWrite(14, HIGH); 
+  }
+  else {
+    digitalWrite(14, LOW); 
+  }
+}
+else {
+  digitalWrite(14, LOW); 
+}
+}
+
+// Set your Static IP address
+IPAddress local_IP(192, 168, 0, 100);   // <-- Example, change locally
+// Set your Gateway IP address
+IPAddress gateway(192, 168, 0, 1);      // <-- Example, change locally
+IPAddress subnet(255, 255, 255, 0);
+IPAddress primaryDNS(8, 8, 8, 8);
+IPAddress secondaryDNS(8, 8, 4, 4);
+
+void setup(){
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); //disable brownout detector
+
+  // Serial port for debugging purposes
+  Serial.begin(115200);
+if(!initCamera()){
+     
+    Serial.printf("Failed to initialize camera...");
+    return;  
+  }
+
+  dht.begin();
+
+  pinMode(14, OUTPUT);
+   pinMode(15, OUTPUT);
+  digitalWrite(15, LOW);
+  pinMode(12, OUTPUT);
+  digitalWrite(12, LOW);
+  pinMode(13, OUTPUT);
+  digitalWrite(13, LOW);
+  pinMode(4, INPUT);
+  
+  // Configures static IP address
+  if (!WiFi.config(local_IP, gateway, subnet, primaryDNS, secondaryDNS)) {
+    Serial.println("STA Failed to configure");
+  }
+  
+  // Connect to Wi-Fi
+  WiFi.begin(ssid, password);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(1000);
+    Serial.println("Connecting to WiFi..");
+  }
+
+  // Print ESP32 Local IP Address
+  Serial.println(WiFi.localIP());
+
+  // Route for root / web page
+  server.on("/", HTTP_GET, [](AsyncWebServerRequest *request){
+    request->send_P(200, "text/html", index_html);
+  });
+  server.on("/picture", HTTP_GET, [](AsyncWebServerRequest *request){
+  camera_fb_t *frame = NULL;
+  frame = esp_camera_fb_get();
+
+  if (frame) {
+    AsyncWebServerResponse *response = request->beginResponse_P(200, "image/jpeg", frame->buf, frame->len);
+    response->addHeader("Content-Disposition", "inline; filename=capture.jpg");
+    request->send(response);
+
+    esp_camera_fb_return(frame);
+  } else {
+    request->send(500, "text/plain", "Camera capture failed");
+  }
+});
+  server.on("/temperature", HTTP_GET, [](AsyncWebServerRequest *request){
+    request->send_P(200, "text/plain", readDHTTemperature().c_str());
+  });
+  server.on("/humidity", HTTP_GET, [](AsyncWebServerRequest *request){
+    request->send_P(200, "text/plain", readDHTHumidity().c_str());
+  });
+server.on("/gas", HTTP_GET, [](AsyncWebServerRequest *request){
+    request->send_P(200, "text/plain", GasValue().c_str());
+  });
+  
+
+  server.on("/on", HTTP_GET, [](AsyncWebServerRequest *request){
+    isBlinking = true; 
+    
+    request->redirect("/");
+  });
+
+  server.on("/off", HTTP_GET, [](AsyncWebServerRequest *request){
+    isBlinking = false; 
+   
+    request->redirect("/");
+  });
+
+  server.on("/update-page", HTTP_GET, [](AsyncWebServerRequest *request){
+    String page = String(index_html);
+    page.replace("%OUTPUT_STATE_15%", switchoutputState(15));
+    page.replace("%OUTPUT_STATE_12%", switchoutputState(12));
+    page.replace("%BUTTONPLACEHOLDER%", outputState());
+    request->send(200, "text/html", page);
+  });
+server.on("/chamber1state", HTTP_GET, [](AsyncWebServerRequest *request){
+    request->send(200, "text/plain", String(digitalRead(15)));
+});
+
+server.on("/chamber2state", HTTP_GET, [](AsyncWebServerRequest *request){
+    request->send(200, "text/plain", String(digitalRead(12)));
+});
+
+  server.on("/update", HTTP_GET, [] (AsyncWebServerRequest *request) {
+    String inputMessage1;
+    String inputMessage2;
+    if (request->hasParam(PARAM_INPUT_1) && request->hasParam(PARAM_INPUT_2)) {
+      inputMessage1 = request->getParam(PARAM_INPUT_1)->value();
+      inputMessage2 = request->getParam(PARAM_INPUT_2)->value();
+      digitalWrite(inputMessage1.toInt(), inputMessage2.toInt());
+    } else if (request->hasParam(PARAM_INPUT_3)) {
+      inputMessage1 = request->getParam(PARAM_INPUT_3)->value();
+      digitalWrite(13, inputMessage1.toInt());
+      ledState = !ledState;
+    }
+  
+    request->send(200, "text/plain", "OK");
+  });
+
+  server.on("/state", HTTP_GET, [] (AsyncWebServerRequest *request) {
+    request->send(200, "text/plain", String(digitalRead(13)).c_str());
+  });
+  // Start server
+  server.begin();
+}
+ 
+void loop(){
+  
+  int reading = digitalRead(4);
+
+ 
+  if (reading != lastButtonState) {
+    // reset the debouncing timer
+    lastDebounceTime = millis();
+  }
+
+  if ((millis() - lastDebounceTime) > debounceDelay) {
+
+    if (reading != buttonState) {
+      buttonState = reading;
+
+      // only toggle the LED if the new button state is HIGH
+      if (buttonState == HIGH) {
+        ledState = 500;
+      }
+      else {ledState = 0; 
+      }
+    }
+  }
+
+  // set the LED:
+  digitalWrite(13, ledState);
+
+  // save the reading. Next time through the loop, it'll be the lastButtonState:
+  lastButtonState = reading;
+  blinkLED();
+}
